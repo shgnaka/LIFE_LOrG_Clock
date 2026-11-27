@@ -57,6 +57,8 @@ data class CreateHeadingDialogState(
 data class OrgClockUiState(
     val screen: Screen = Screen.RootSetup,
     val rootReference: RootReference? = null,
+    val rootToRetry: RootReference? = null,
+    val openingRoot: Boolean = false,
     val status: UiStatus = UiStatus(
         text = StatusText(StatusMessageKey.SelectOrgDirectory),
         tone = StatusTone.Info,

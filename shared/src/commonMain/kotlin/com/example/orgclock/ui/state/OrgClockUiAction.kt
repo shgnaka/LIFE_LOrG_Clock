@@ -11,6 +11,7 @@ import com.example.orgclock.template.ScheduleWeekday
 
 sealed interface OrgClockUiAction {
     data object Initialize : OrgClockUiAction
+    data object RetrySavedRoot : OrgClockUiAction
     data class PickRoot(val rootReference: RootReference) : OrgClockUiAction
     data class SelectFile(val file: OrgFileEntry) : OrgClockUiAction
     data class ToggleL1(val title: String) : OrgClockUiAction

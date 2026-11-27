@@ -919,7 +919,7 @@ class OrgClockStoreTest {
     private fun testStore(
         scope: CoroutineScope,
         loadSavedRootReference: () -> RootReference? = { null },
-        saveRootReference: (RootReference) -> Unit = {},
+        saveRootReference: suspend (RootReference) -> Unit = {},
         openRoot: suspend (RootReference) -> Result<Unit> = { Result.failure(UnsupportedOperationException()) },
         listFiles: suspend () -> Result<List<OrgFileEntry>> = { Result.success(emptyList()) },
         listTemplateCandidateFiles: suspend () -> Result<List<OrgFileEntry>> = { Result.success(emptyList()) },

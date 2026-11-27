@@ -16,7 +16,10 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ## 3. App startup
 1. Launch `Org Clock`.
 2. Tap `Select org root` and grant access to your `org` directory.
-3. Confirm status shows `Root set` or `Root restored`.
+3. Confirm the expected test folder opens.
+4. Force-stop the app, reopen it, and confirm the same test folder opens without using the folder picker.
+5. Reboot the Android device, unlock it, then open Org Clock and confirm the same test folder opens without asking you to grant access again.
+6. If the test folder's provider is temporarily unavailable, reopen the app and confirm it offers `Retry saved directory`. Restore the provider and retry; select the folder again only if Android has actually revoked its permission.
 
 ## 4. Start clock
 1. Input heading path, for example `Work/Project A`.

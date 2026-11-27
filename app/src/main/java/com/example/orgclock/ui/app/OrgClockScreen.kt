@@ -181,7 +181,10 @@ fun OrgClockScreen(
         when (state.screen) {
             Screen.RootSetup -> RootSetupScreen(
                 status = state.status,
+                hasSavedRootToRetry = state.rootToRetry != null,
+                openingRoot = state.openingRoot,
                 onPickRoot = onPickRoot,
+                onRetrySavedRoot = { onAction(OrgClockUiAction.RetrySavedRoot) },
             )
 
             Screen.FilePicker -> FilePickerScreen(
@@ -385,7 +388,10 @@ fun OrgClockScreen(
 @Composable
 private fun RootSetupScreen(
     status: UiStatus,
+    hasSavedRootToRetry: Boolean,
+    openingRoot: Boolean,
     onPickRoot: () -> Unit,
+    onRetrySavedRoot: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -397,8 +403,22 @@ private fun RootSetupScreen(
         StatusBanner(status)
         SectionCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(stringResource(R.string.set_default_org_directory), style = MaterialTheme.typography.bodyMedium)
-                Button(onClick = onPickRoot) {
+                Text(
+                    stringResource(
+                        when {
+                            openingRoot -> R.string.opening_org_directory
+                            hasSavedRootToRetry -> R.string.saved_org_directory_unavailable
+                            else -> R.string.set_default_org_directory
+                        },
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (hasSavedRootToRetry) {
+                    Button(onClick = onRetrySavedRoot, enabled = !openingRoot) {
+                        Text(stringResource(R.string.retry_saved_org_directory))
+                    }
+                }
+                Button(onClick = onPickRoot, enabled = !openingRoot) {
                     Text(stringResource(R.string.select_org_directory))
                 }
                 Text(

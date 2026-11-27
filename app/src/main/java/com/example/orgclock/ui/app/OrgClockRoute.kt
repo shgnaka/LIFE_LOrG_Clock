@@ -10,7 +10,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -51,7 +53,7 @@ import java.time.ZonedDateTime
 
 data class OrgClockRouteDependencies(
     val loadSavedRootReference: () -> RootReference?,
-    val saveSavedRootReference: (RootReference) -> Unit,
+    val saveSavedRootReference: suspend (RootReference) -> Unit,
     val openRoot: suspend (RootReference) -> Result<Unit>,
     val listFiles: suspend () -> Result<List<OrgFileEntry>>,
     val listTemplateCandidateFiles: suspend () -> Result<List<OrgFileEntry>>,
@@ -119,6 +121,7 @@ data class OrgClockRouteDependencies(
     val todayProvider: () -> LocalDate,
     val zoneIdProvider: () -> ZoneId,
     val showPerfOverlay: Boolean,
+    val restoreSavedRoot: suspend (RootReference) -> Result<Unit> = openRoot,
 )
 
 @Composable
@@ -142,7 +145,9 @@ fun OrgClockRoute(
         GmsBarcodeScanning.getClient(context, options)
     }
 
+    var rootPickerOpen by remember { mutableStateOf(false) }
     val rootPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        rootPickerOpen = false
         if (uri != null) {
             viewModel.onAction(OrgClockUiAction.PickRoot(uri.toRootReference()))
         }
@@ -174,6 +179,15 @@ fun OrgClockRoute(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
+    }
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && !rootPickerOpen && viewModel.uiState.value.rootToRetry != null) {
+                viewModel.onAction(OrgClockUiAction.RetrySavedRoot)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(state.notificationPermissionRequestPending) {
         if (!state.notificationPermissionRequestPending) return@LaunchedEffect
@@ -222,7 +236,10 @@ fun OrgClockRoute(
         performanceMonitor = performanceMonitor,
         zoneIdProvider = dependencies.zoneIdProvider,
         nowProvider = dependencies.nowProvider,
-        onPickRoot = { rootPicker.launch(null) },
+        onPickRoot = {
+            rootPickerOpen = true
+            rootPicker.launch(state.rootToRetry?.rawValue?.let(Uri::parse))
+        },
         onScanPairingCode = {
             pairingScanner.startScan()
                 .addOnSuccessListener { barcode ->
@@ -252,6 +269,7 @@ private fun orgClockViewModelFactory(
                 loadSavedRootReference = dependencies.loadSavedRootReference,
                 saveRootReference = dependencies.saveSavedRootReference,
                 openRoot = dependencies.openRoot,
+                restoreSavedRoot = dependencies.restoreSavedRoot,
                 listFiles = dependencies.listFiles,
                 listTemplateCandidateFiles = dependencies.listTemplateCandidateFiles,
                 listFilesWithOpenClock = dependencies.listFilesWithOpenClock,

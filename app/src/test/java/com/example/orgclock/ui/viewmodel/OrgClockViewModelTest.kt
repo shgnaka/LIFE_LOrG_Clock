@@ -24,6 +24,7 @@ import com.example.orgclock.template.TemplateReferenceMode
 import com.example.orgclock.ui.state.OrgClockUiAction
 import com.example.orgclock.ui.state.Screen
 import com.example.orgclock.ui.state.StatusTone
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -77,6 +78,35 @@ class OrgClockViewModelTest {
         advanceUntilIdle()
 
         assertEquals(setOf("f_today"), vm.uiState.value.filesWithOpenClock)
+    }
+
+    @Test
+    fun pickRoot_loadsTodayHeadingsBeforeStartingOpenClockScan() = runTest {
+        val today = LocalDate.of(2026, 2, 16)
+        val ready = CompletableDeferred<Unit>()
+        var scanCalls = 0
+        val vm = testViewModel(
+            todayProvider = { today },
+            openRoot = { Result.success(Unit) },
+            listFiles = { Result.success(listOf(OrgFileEntry("today", "$today.org", null))) },
+            listHeadings = {
+                ready.await()
+                Result.success(emptyList())
+            },
+            listFilesWithOpenClock = {
+                scanCalls++
+                Result.success(emptySet())
+            },
+        )
+
+        vm.onAction(OrgClockUiAction.PickRoot(RootReference("content://orgclock/root")))
+        runCurrent()
+        assertEquals(0, scanCalls)
+        ready.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(Screen.HeadingList, vm.uiState.value.screen)
+        assertEquals(1, scanCalls)
     }
 
     @Test
@@ -708,6 +738,103 @@ class OrgClockViewModelTest {
 
         assertEquals(Screen.RootSetup, vm.uiState.value.screen)
         assertEquals(StatusTone.Error, vm.uiState.value.status.tone)
+        assertEquals(savedUri, vm.uiState.value.rootToRetry)
+        assertNull(vm.uiState.value.rootReference)
+    }
+
+    @Test
+    fun androidRestore_unavailableRootIsRetriedWithoutReselectingOrResaving() = runTest {
+        val root = RootReference("content://test/tree/root")
+        var available = false
+        val attempts = mutableListOf<RootReference>()
+        val saved = mutableListOf<RootReference>()
+        val store = testViewModel(
+            loadSavedRootReference = { root },
+            saveRootReference = { saved += it },
+            openRoot = { error("Restoring must not claim a new folder grant") },
+            restoreSavedRoot = {
+                attempts += it
+                if (available) Result.success(Unit) else Result.failure(IllegalStateException("provider unavailable"))
+            },
+            listFiles = { Result.success(listOf(OrgFileEntry("f1", "2026-03-10.org", null))) },
+            todayProvider = { LocalDate.of(2026, 3, 10) },
+        )
+        store.onAction(OrgClockUiAction.Initialize)
+        advanceUntilIdle()
+
+        assertEquals(Screen.RootSetup, store.uiState.value.screen)
+        assertEquals(root, store.uiState.value.rootToRetry)
+        assertEquals(StatusMessageKey.FailedOpenRoot, store.uiState.value.status.text.key)
+        assertNull(store.uiState.value.rootReference)
+        assertTrue(saved.isEmpty())
+
+        available = true
+        store.onAction(OrgClockUiAction.RetrySavedRoot)
+        advanceUntilIdle()
+
+        assertEquals(listOf(root, root), attempts)
+        assertEquals(Screen.HeadingList, store.uiState.value.screen)
+        assertEquals(root, store.uiState.value.rootReference)
+        assertNull(store.uiState.value.rootToRetry)
+        assertFalse(store.uiState.value.openingRoot)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun androidRestore_failedAlternativeKeepsSavedRootAndSuccessfulPickReplacesIt() = runTest {
+        val root = RootReference("content://test/tree/root")
+        val unavailable = RootReference("content://test/tree/unavailable")
+        val replacement = RootReference("content://test/tree/replacement")
+        val saved = mutableListOf<RootReference>()
+        val store = testViewModel(
+            loadSavedRootReference = { root },
+            saveRootReference = { saved += it },
+            openRoot = {
+                if (it == replacement) Result.success(Unit) else Result.failure(IllegalStateException("access denied"))
+            },
+        )
+        store.onAction(OrgClockUiAction.Initialize)
+        advanceUntilIdle()
+
+        store.onAction(OrgClockUiAction.PickRoot(unavailable))
+        advanceUntilIdle()
+        assertEquals(root, store.uiState.value.rootToRetry)
+        assertTrue(saved.isEmpty())
+
+        store.onAction(OrgClockUiAction.PickRoot(replacement))
+        advanceUntilIdle()
+        assertEquals(replacement, store.uiState.value.rootReference)
+        assertNull(store.uiState.value.rootToRetry)
+        assertEquals(listOf(replacement), saved)
+    }
+
+    @Test
+    fun androidRestore_ignoresCompetingRetryWhileOpeningRoot() = runTest {
+        val root = RootReference("content://test/tree/root")
+        val attempts = mutableListOf<RootReference>()
+        val pending = kotlinx.coroutines.CompletableDeferred<Result<Unit>>()
+        val store = testViewModel(
+            loadSavedRootReference = { root },
+            openRoot = {
+                attempts += it
+                if (attempts.size == 1) Result.failure(IllegalStateException("provider unavailable")) else pending.await()
+            },
+        )
+        store.onAction(OrgClockUiAction.Initialize)
+        advanceUntilIdle()
+
+        store.onAction(OrgClockUiAction.RetrySavedRoot)
+        runCurrent()
+        assertTrue(store.uiState.value.openingRoot)
+        store.onAction(OrgClockUiAction.RetrySavedRoot)
+        store.onAction(OrgClockUiAction.PickRoot(RootReference("content://test/tree/other")))
+        runCurrent()
+        assertEquals(listOf(root, root), attempts)
+
+        pending.complete(Result.success(Unit))
+        advanceUntilIdle()
+        assertEquals(root, store.uiState.value.rootReference)
+        assertFalse(store.uiState.value.openingRoot)
     }
 
     @Test
@@ -943,10 +1070,11 @@ class OrgClockViewModelTest {
 
     private fun testViewModel(
         loadSavedRootReference: () -> RootReference? = { null },
-        saveRootReference: (RootReference) -> Unit = {},
+        saveRootReference: suspend (RootReference) -> Unit = {},
         openRoot: suspend (RootReference) -> Result<Unit> = {
             Result.failure(UnsupportedOperationException())
         },
+        restoreSavedRoot: suspend (RootReference) -> Result<Unit> = openRoot,
         listFiles: suspend () -> Result<List<OrgFileEntry>> = { Result.success(emptyList()) },
         listTemplateCandidateFiles: suspend () -> Result<List<OrgFileEntry>> = { Result.success(emptyList()) },
         listFilesWithOpenClock: suspend () -> Result<Set<String>> = { Result.success(emptySet()) },
@@ -1006,6 +1134,7 @@ class OrgClockViewModelTest {
             loadSavedRootReference = loadSavedRootReference,
             saveRootReference = saveRootReference,
             openRoot = openRoot,
+            restoreSavedRoot = restoreSavedRoot,
             listFiles = listFiles,
             listTemplateCandidateFiles = listTemplateCandidateFiles,
             listFilesWithOpenClock = listFilesWithOpenClock,

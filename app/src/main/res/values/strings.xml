@@ -15,6 +15,10 @@
     <string name="add_l1">+L1</string>
     <string name="set_default_org_directory">Set your default org directory to start.</string>
     <string name="select_org_directory">Select org directory</string>
+    <string name="opening_org_directory">Opening your org directory…</string>
+    <string name="saved_org_directory_unavailable">Your saved org directory is not available right now. Retry, or select the directory again if Android removed access.</string>
+    <string name="retry_saved_org_directory">Retry saved directory</string>
+    <string name="org_directory_not_saved">The folder opened, but its selection could not be saved for restart.</string>
     <string name="change_root">Change root</string>
     <string name="select_org_file">Select org file</string>
     <string name="unknown_modified_time">Unknown modified time</string>

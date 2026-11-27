@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import com.example.orgclock.BuildConfig
+import com.example.orgclock.R
 import com.example.orgclock.data.ClockRepository
 import com.example.orgclock.data.OrgFileEntry
 import com.example.orgclock.data.RootAccessGateway
@@ -270,17 +271,34 @@ class DefaultAppGraph(
         return OrgClockRouteDependencies(
             loadSavedRootReference = { prefs.getString(NotificationPrefs.KEY_ROOT_URI, null)?.let(::RootReference) },
             saveSavedRootReference = { rootReference ->
-                prefs.edit().putString(NotificationPrefs.KEY_ROOT_URI, rootReference.rawValue).apply()
+                val persisted = withContext(Dispatchers.IO) {
+                    prefs.edit().putString(NotificationPrefs.KEY_ROOT_URI, rootReference.rawValue).commit()
+                }
+                if (!persisted) {
+                    android.util.Log.w("OrgClock", "Could not persist the selected org directory")
+                    android.widget.Toast.makeText(
+                        appContext,
+                        R.string.org_directory_not_saved,
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
             },
-            openRoot = { rootReference -> rootAccessGateway.openRoot(rootReference) },
+            openRoot = safRepository::openPickedRoot,
+            restoreSavedRoot = rootAccessGateway::openRoot,
             listFiles = { repository.listOrgFiles() },
             listTemplateCandidateFiles = { repository.listTemplateCandidateFiles() },
             listFilesWithOpenClock = {
-                clockInScanner.scan(clockEnvironment.currentTimeZone()).map { scanResult ->
-                    scanResult.entries.asSequence().map { it.fileId }.toSet()
+                withContext(Dispatchers.Default) {
+                    clockInScanner.scan(clockEnvironment.currentTimeZone()).map { scanResult ->
+                        scanResult.entries.asSequence().map { it.fileId }.toSet()
+                    }
                 }
             },
-            listHeadings = { fileId -> clockService.listHeadings(fileId, clockEnvironment.currentTimeZone()) },
+            listHeadings = { fileId ->
+                withContext(Dispatchers.Default) {
+                    clockService.listHeadings(fileId, clockEnvironment.currentTimeZone())
+                }
+            },
             startClock = { fileId, headingPath ->
                 val result = withContext(Dispatchers.IO) {
                     clockService.startClockInFile(
@@ -328,26 +346,36 @@ class DefaultAppGraph(
                 )
             },
             listClosedClocks = { fileId, headingPath ->
-                clockService.listClosedClocksInFile(fileId, headingPath, clockEnvironment.currentTimeZone())
+                withContext(Dispatchers.Default) {
+                    clockService.listClosedClocksInFile(fileId, headingPath, clockEnvironment.currentTimeZone())
+                }
             },
             editClosedClock = { fileId, headingPath, clockLineIndex, start, end ->
-                clockService.editClosedClockInFile(
-                    fileId,
-                    headingPath,
-                    clockLineIndex,
-                    start.toKotlinInstantCompat(),
-                    end.toKotlinInstantCompat(),
-                    clockEnvironment.currentTimeZone(),
-                )
+                withContext(Dispatchers.Default) {
+                    clockService.editClosedClockInFile(
+                        fileId,
+                        headingPath,
+                        clockLineIndex,
+                        start.toKotlinInstantCompat(),
+                        end.toKotlinInstantCompat(),
+                        clockEnvironment.currentTimeZone(),
+                    )
+                }
             },
             deleteClosedClock = { fileId, headingPath, clockLineIndex ->
-                clockService.deleteClosedClockInFile(fileId, headingPath, clockLineIndex)
+                withContext(Dispatchers.Default) {
+                    clockService.deleteClosedClockInFile(fileId, headingPath, clockLineIndex)
+                }
             },
             createL1Heading = { fileId, title, attachTplTag ->
-                clockService.createL1HeadingInFile(fileId, title, attachTplTag)
+                withContext(Dispatchers.Default) {
+                    clockService.createL1HeadingInFile(fileId, title, attachTplTag)
+                }
             },
             createL2Heading = { fileId, parentL1Path, title, attachTplTag ->
-                clockService.createL2HeadingInFile(fileId, parentL1Path, title, attachTplTag)
+                withContext(Dispatchers.Default) {
+                    clockService.createL2HeadingInFile(fileId, parentL1Path, title, attachTplTag)
+                }
             },
             loadNotificationEnabled = { prefs.getBoolean(NotificationPrefs.KEY_ENABLED, true) },
             saveNotificationEnabled = { enabled ->

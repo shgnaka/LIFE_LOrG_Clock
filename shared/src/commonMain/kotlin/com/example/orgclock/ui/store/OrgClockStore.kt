@@ -63,7 +63,7 @@ import kotlinx.datetime.toInstant
 class OrgClockStore(
     private val scope: CoroutineScope,
     private val loadSavedRootReference: () -> RootReference?,
-    private val saveRootReference: (RootReference) -> Unit,
+    private val saveRootReference: suspend (RootReference) -> Unit,
     private val clearSavedRootReference: () -> Unit = {},
     private val openRoot: suspend (RootReference) -> Result<Unit>,
     private val listFiles: suspend () -> Result<List<OrgFileEntry>>,
@@ -121,6 +121,9 @@ class OrgClockStore(
     private val todayProvider: () -> LocalDate,
     private val timeZoneProvider: () -> TimeZone = { TimeZone.currentSystemDefault() },
     showPerfOverlay: Boolean,
+    private val deferInitialOpenClockScan: Boolean = false,
+    private val keepUnavailableSavedRoot: Boolean = false,
+    private val restoreSavedRoot: suspend (RootReference) -> Result<Unit> = openRoot,
 ) {
     private fun status(messageKey: StatusMessageKey, tone: StatusTone, vararg messageArgs: String): UiStatus {
         return UiStatus(text = StatusText(messageKey, messageArgs.toList()), tone = tone)
@@ -212,9 +215,17 @@ class OrgClockStore(
             }
             true
         }
+        OrgClockUiAction.RetrySavedRoot -> {
+            uiState.value.rootToRetry?.let { root ->
+                scope.launch { applyRoot(root, restoringSavedRoot = true) }
+            }
+            true
+        }
         is OrgClockUiAction.PickRoot -> {
-            navigationRevision += 1
-            scope.launch { applyRoot(action.rootReference) }
+            if (!uiState.value.openingRoot) {
+                navigationRevision += 1
+                scope.launch { applyRoot(action.rootReference) }
+            }
             true
         }
         is OrgClockUiAction.SelectFile -> {
@@ -611,7 +622,7 @@ class OrgClockStore(
             _uiState.update { it.copy(screen = Screen.RootSetup) }
             return
         }
-        applyRoot(saved, clearSavedRootOnFailure = true)
+        applyRoot(saved, restoringSavedRoot = true)
     }
 
     private suspend fun loadHeadingsFor(
@@ -706,10 +717,11 @@ class OrgClockStore(
                 files = listed,
             )
         }
-        scope.launch { refreshFilesWithOpenClock() }
+        if (!deferInitialOpenClockScan) scope.launch { refreshFilesWithOpenClock() }
         if (revision != navigationRevision ||
             uiState.value.selectedFile?.fileId != preferredFile?.fileId
         ) {
+            if (deferInitialOpenClockScan) scope.launch { refreshFilesWithOpenClock() }
             return
         }
         val preferred = preferredFile?.let { selected -> listed.firstOrNull { it.fileId == selected.fileId } }
@@ -755,6 +767,9 @@ class OrgClockStore(
                 )
             }
         }
+        // Android goes through SAF for every entry in this optional scan.
+        // Open the selected/today file before competing with that work.
+        if (deferInitialOpenClockScan) scope.launch { refreshFilesWithOpenClock() }
         uiState.value.rootReference?.let { rootReference ->
             scope.launch {
                 evaluateAutoGeneration(rootReference)
@@ -810,19 +825,47 @@ class OrgClockStore(
 
     private suspend fun applyRoot(
         rootReference: RootReference,
-        clearSavedRootOnFailure: Boolean = false,
+        restoringSavedRoot: Boolean = false,
     ) {
-        val opened = openRoot(rootReference)
+        val opened = if (keepUnavailableSavedRoot) {
+            if (uiState.value.openingRoot) return
+            _uiState.update { it.copy(openingRoot = true) }
+            try {
+                if (restoringSavedRoot) {
+                    restoreSavedRoot(rootReference)
+                } else {
+                    openRoot(rootReference).also { result ->
+                        if (result.isSuccess) saveRootReference(rootReference)
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(openingRoot = false) }
+            }
+        } else {
+            openRoot(rootReference)
+        }
         if (opened.isFailure) {
             val reason = opened.exceptionOrNull()?.message ?: ""
-            if (clearSavedRootOnFailure) {
+            if (restoringSavedRoot && !keepUnavailableSavedRoot) {
                 clearSavedRootReference()
             }
-            _uiState.update { it.copy(status = status(StatusMessageKey.FailedOpenRoot, StatusTone.Error, reason), screen = Screen.RootSetup) }
+            _uiState.update {
+                it.copy(
+                    status = status(StatusMessageKey.FailedOpenRoot, StatusTone.Error, reason),
+                    screen = if (keepUnavailableSavedRoot && it.rootReference != null) it.screen else Screen.RootSetup,
+                    rootToRetry = if (keepUnavailableSavedRoot && restoringSavedRoot) rootReference else it.rootToRetry,
+                )
+            }
             return
         }
-        saveRootReference(rootReference)
-        _uiState.update { it.copy(rootReference = rootReference, status = status(StatusMessageKey.RootSet, StatusTone.Success)) }
+        if (!keepUnavailableSavedRoot) saveRootReference(rootReference)
+        _uiState.update {
+            it.copy(
+                rootReference = rootReference,
+                rootToRetry = null,
+                status = status(StatusMessageKey.RootSet, StatusTone.Success),
+            )
+        }
         val scheduleConfig = loadRootScheduleConfig(rootReference)
         applyScheduleConfig(scheduleConfig)
         refreshFilesAndRoute()

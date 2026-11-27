@@ -8,6 +8,7 @@ import com.example.orgclock.template.TemplateReferenceMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.security.MessageDigest
 
 class SafOrgRepositoryTemplateGenerationTest {
     @Test
@@ -16,6 +17,15 @@ class SafOrgRepositoryTemplateGenerationTest {
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             expectedHashForMissingDocument(),
         )
+    }
+
+    @Test
+    fun optimizedHash_matchesExistingConflictTokenForUnicodeAndLargeDocuments() {
+        for (text in listOf("", "* 測定\n** 実験", "* Activities\n".repeat(300))) {
+            val legacy = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+            assertEquals(legacy, orgTextSha256(text))
+        }
     }
 
     @Test

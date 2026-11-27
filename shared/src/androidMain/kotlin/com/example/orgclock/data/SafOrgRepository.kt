@@ -35,19 +35,32 @@ class SafOrgRepository(
     private var root: DocumentFile? = null
     private val lastClockBackupByFileId = mutableMapOf<String, Long>()
 
-    override suspend fun openRoot(rootReference: RootReference): Result<Unit> = withContext(Dispatchers.IO) {
+    override suspend fun openRoot(rootReference: RootReference): Result<Unit> =
+        openRoot(rootReference, fromPicker = false)
+
+    // Only an explicit folder picker selection can turn a transient Android grant into a durable one.
+    suspend fun openPickedRoot(rootReference: RootReference): Result<Unit> =
+        openRoot(rootReference, fromPicker = true)
+
+    private suspend fun openRoot(rootReference: RootReference, fromPicker: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val uri = Uri.parse(rootReference.rawValue)
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-            )
             val rootDoc = DocumentFile.fromTreeUri(context, uri)
                 ?: throw IllegalArgumentException("Invalid tree uri")
+            val hasSavedAccess = resolver.persistedUriPermissions.any {
+                it.uri == uri && it.isReadPermission && it.isWritePermission
+            }
+            if (!hasSavedAccess) {
+                if (!fromPicker) throw SecurityException("Saved folder access was not found. Select the folder again to grant access.")
+                resolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
             require(rootDoc.isDirectory) { "Selected uri must be a directory." }
             root = rootDoc
             Unit
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     override suspend fun loadDaily(date: LocalDate): Result<OrgDocument> = withContext(Dispatchers.IO) {
@@ -379,18 +392,17 @@ class SafOrgRepository(
             }
         }
 
-        val backups = rootDoc.listFiles()
-            .filter { it.name?.startsWith(".${fileName}.bak.") == true }
-            .sortedByDescending { it.name }
+        val backupPrefix = ".${fileName}.bak."
+        val backups = listOrgEntries(rootDoc) { it.startsWith(backupPrefix) }
+            .sortedByDescending { it.displayName }
 
-        backupsToPrune(backups, backupPolicy.backupGenerations).forEach { it.delete() }
+        backupsToPrune(backups, backupPolicy.backupGenerations).forEach { entry ->
+            DocumentFile.fromSingleUri(context, Uri.parse(entry.fileId))?.delete()
+        }
         return true
     }
 
-    private fun hash(text: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
-        return digest.joinToString("") { "%02x".format(it) }
-    }
+    private fun hash(text: String): String = orgTextSha256(text)
 
     private fun readText(uri: Uri): String {
         resolver.openInputStream(uri).use { input ->
@@ -503,9 +515,18 @@ class SafOrgRepository(
     companion object
 }
 
-internal fun expectedHashForMissingDocument(): String {
-    val digest = MessageDigest.getInstance("SHA-256").digest("".toByteArray())
-    return digest.joinToString("") { "%02x".format(it) }
+internal fun expectedHashForMissingDocument(): String = orgTextSha256("")
+
+internal fun orgTextSha256(text: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+    val hex = "0123456789abcdef"
+    return buildString(digest.size * 2) {
+        for (byte in digest) {
+            val value = byte.toInt() and 0xff
+            append(hex[value ushr 4])
+            append(hex[value and 0xf])
+        }
+    }
 }
 
 internal fun saveResultToTemplateGenerationResult(

@@ -30,7 +30,7 @@ import java.time.ZonedDateTime
 
 class OrgClockViewModel(
     loadSavedRootReference: () -> RootReference?,
-    saveRootReference: (RootReference) -> Unit,
+    saveRootReference: suspend (RootReference) -> Unit,
     openRoot: suspend (RootReference) -> Result<Unit>,
     listFiles: suspend () -> Result<List<OrgFileEntry>>,
     listTemplateCandidateFiles: suspend () -> Result<List<OrgFileEntry>>,
@@ -85,11 +85,14 @@ class OrgClockViewModel(
     nowProvider: () -> ZonedDateTime = { ZonedDateTime.now() },
     todayProvider: () -> LocalDate = { LocalDate.now() },
     showPerfOverlay: Boolean,
+    restoreSavedRoot: suspend (RootReference) -> Result<Unit> = openRoot,
 ) : ViewModel() {
     private val store = OrgClockStore(
         scope = viewModelScope,
         loadSavedRootReference = loadSavedRootReference,
         saveRootReference = saveRootReference,
+        keepUnavailableSavedRoot = true,
+        restoreSavedRoot = restoreSavedRoot,
         openRoot = openRoot,
         listFiles = listFiles,
         listTemplateCandidateFiles = listTemplateCandidateFiles,
@@ -144,6 +147,7 @@ class OrgClockViewModel(
         nowProvider = { nowProvider().toKotlinInstantCompat() },
         todayProvider = { todayProvider().toKotlinLocalDateCompat() },
         showPerfOverlay = showPerfOverlay,
+        deferInitialOpenClockScan = true,
     )
 
     val uiState: StateFlow<OrgClockUiState> = store.uiState
