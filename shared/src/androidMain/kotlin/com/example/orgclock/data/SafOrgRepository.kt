@@ -16,6 +16,7 @@ import com.example.orgclock.template.TemplateGenerationResult
 import com.example.orgclock.template.TemplateReferenceMode
 import com.example.orgclock.time.toKotlinInstant
 import com.example.orgclock.time.toKotlinLocalDateCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.Instant
@@ -411,6 +412,32 @@ class SafOrgRepository(
     private fun canonicalText(lines: List<String>): String = lines.joinToString("\n")
 
     private fun listOrgEntries(rootDoc: DocumentFile, include: (String) -> Boolean): List<OrgFileEntry> {
+        // DocumentFile.listFiles returns IDs only. Reading attributes from each child
+        // can otherwise issue several ContentProvider queries per file.
+        val bulkEntries = try {
+            val parentUri = rootDoc.uri
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(
+                parentUri,
+                DocumentsContract.getDocumentId(parentUri),
+            )
+            resolver.query(children, orgDocumentListProjection, null, null, null)?.use { cursor ->
+                readOrgDocumentEntries(cursor, include) { documentId ->
+                    DocumentsContract.buildDocumentUriUsingTree(parentUri, documentId).toString()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: RuntimeException) {
+            // Older or custom providers may reject a multi-column projection.
+            null
+        }
+        return bulkEntries ?: listOrgEntriesIndividually(rootDoc, include)
+    }
+
+    private fun listOrgEntriesIndividually(
+        rootDoc: DocumentFile,
+        include: (String) -> Boolean,
+    ): List<OrgFileEntry> {
         return rootDoc.listFiles()
             .asSequence()
             .filter { it.isFile }
